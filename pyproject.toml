@@ -1,6 +1,6 @@
 [project]
 name = "cliente-xmpp"
-version = "1.4.24"
+version = "1.4.25"
 description = "Cliente Windows en Python/wx para usar un bridge XMPP de WhatsApp."
 readme = "README.md"
 requires-python = ">=3.12"

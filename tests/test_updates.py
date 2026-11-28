@@ -9,10 +9,14 @@ from unittest.mock import MagicMock, patch
 
 import update
 from cliente_xmpp.updates import (
+    DEFAULT_RELEASE_API,
+    LEGACY_RELEASE_API,
     UpdateCheckError,
+    UpdateFeedNotFoundError,
     UpdateInfo,
     _offer_update,
     can_check_for_updates,
+    check_for_update,
     check_for_update_in_background,
     comparable_version,
     is_newer_version,
@@ -92,6 +96,38 @@ class UpdateCheckTests(unittest.TestCase):
         missing_checksum["assets"] = missing_checksum["assets"][:1]  # type: ignore[index]
         with self.assertRaises(UpdateCheckError):
             release_from_payload(missing_checksum, "1.0.0")
+
+    def test_update_feed_prefers_can_apps_and_falls_back_only_on_404(self) -> None:
+        requested: list[str] = []
+
+        def load(url: str, _timeout: float) -> dict[str, object]:
+            requested.append(url)
+            if url == DEFAULT_RELEASE_API:
+                raise UpdateFeedNotFoundError("404")
+            return release_payload("9.0.0")
+
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("cliente_xmpp.updates._load_release_json", side_effect=load),
+        ):
+            update_info = check_for_update("1.0.0")
+        self.assertIn("/can-apps/", DEFAULT_RELEASE_API)
+        self.assertEqual(requested, [DEFAULT_RELEASE_API, LEGACY_RELEASE_API])
+        self.assertIsNotNone(update_info)
+
+        requested.clear()
+
+        def fail(url: str, _timeout: float) -> dict[str, object]:
+            requested.append(url)
+            raise UpdateCheckError("GitHub respondió con HTTP 500.")
+
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("cliente_xmpp.updates._load_release_json", side_effect=fail),
+        ):
+            with self.assertRaises(UpdateCheckError):
+                check_for_update("1.0.0")
+        self.assertEqual(requested, [DEFAULT_RELEASE_API])
 
     def test_source_checkout_does_not_check_without_explicit_override(self) -> None:
         with (

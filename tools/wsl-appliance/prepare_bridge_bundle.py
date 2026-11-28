@@ -10,11 +10,15 @@ import shutil
 import tarfile
 from pathlib import Path
 
-REPOSITORY = "ghcr.io/marcomolinaleija/cliente-xmpp-bridge"
+REPOSITORY = "ghcr.io/can-apps/cliente-xmpp-bridge"
+LEGACY_REPOSITORY = "ghcr.io/marcomolinaleija/cliente-xmpp-bridge"
+REPOSITORIES = (REPOSITORY, LEGACY_REPOSITORY)
 
 
 def bundle_identity(archive: Path, image: str) -> dict:
-    if not re.fullmatch(re.escape(REPOSITORY) + r":v[1-9][0-9]*", image):
+    if not re.fullmatch(
+        "(?:" + "|".join(map(re.escape, REPOSITORIES)) + r"):v[1-9][0-9]*", image
+    ):
         raise ValueError("The bundle must use an approved bridge repository and version tag")
     with tarfile.open(archive, "r:*") as source:
         members = {}

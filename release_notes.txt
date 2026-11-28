@@ -1,3 +1,17 @@
+WhatsApp CAN 1.4.25
+
+Esta actualización prepara CAN para el traslado de su repositorio a la organización CAN Apps. Conviene instalarla antes del traslado para seguir recibiendo actualizaciones sin hacer nada.
+
+Actualizaciones
+- CAN busca las nuevas versiones en el repositorio de CAN Apps y, mientras el traslado no se haya hecho, en el actual. No hay que reinstalar ni cambiar ninguna opción.
+- El puente local también consulta su canal de actualización en CAN Apps y acepta las imágenes publicadas por cualquiera de los dos repositorios. Las demás procedencias se siguen rechazando.
+
+Mensajes
+- En la lista de chats, el resumen de una reacción se reemplaza en cuanto llega un mensaje posterior, en lugar de quedarse fijo.
+
+Puente
+- No requiere un puente nuevo: el puente v42 sigue siendo el recomendado.
+
 WhatsApp CAN 1.4.24
 
 Esta actualización completa la sincronización después de vincular WhatsApp, reúne las preferencias en un diálogo con pestañas y añade la transcripción de notas de voz desde CAN. Requiere el puente v42 para aprovecharla por completo.

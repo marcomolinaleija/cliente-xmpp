@@ -9,8 +9,13 @@ bundled_archive="/opt/whatsapp-can-bridge/images/slidge-v19.oci"
 bundled_archive_checksum="$bundled_archive.sha256"
 bundled_image_id_file="/opt/whatsapp-can-bridge/images/slidge-v19.image-id"
 active_image_file="$config_dir/bridge-image.json"
-default_manifest_url="https://raw.githubusercontent.com/marcomolinaleija/cliente-xmpp/main/tools/wsl-appliance/bridge-update-manifest.json"
-allowed_repository="ghcr.io/marcomolinaleija/cliente-xmpp-bridge"
+default_manifest_url="https://raw.githubusercontent.com/can-apps/cliente-xmpp/main/tools/wsl-appliance/bridge-update-manifest.json"
+# Canal previo a la transferencia a can-apps; sólo se usa si el nuevo responde 404.
+legacy_manifest_url="https://raw.githubusercontent.com/marcomolinaleija/cliente-xmpp/main/tools/wsl-appliance/bridge-update-manifest.json"
+allowed_repositories=(
+    "ghcr.io/can-apps/cliente-xmpp-bridge"
+    "ghcr.io/marcomolinaleija/cliente-xmpp-bridge"
+)
 control_script="/usr/local/sbin/whatsapp-can-bridge"
 service_name="whatsapp-can-slidge.service"
 
@@ -49,8 +54,15 @@ require_root() {
 
 validate_image_identity() {
     local image="$1" digest="$2" image_id="${3:-sha256:$(printf '0%.0s' {1..64})}"
-    local tag="${image#"$allowed_repository:"}"
-    if [[ "$image" != "$allowed_repository:$tag" || ! "$tag" =~ ^v[1-9][0-9]*$ ]]; then
+    local repository tag authorized=false
+    for repository in "${allowed_repositories[@]}"; do
+        tag="${image#"$repository:"}"
+        if [[ "$image" == "$repository:$tag" && "$tag" =~ ^v[1-9][0-9]*$ ]]; then
+            authorized=true
+            break
+        fi
+    done
+    if [[ "$authorized" != true ]]; then
         echo "La actualización apunta a un repositorio o etiqueta no autorizados." >&2
         return 1
     fi
@@ -323,9 +335,17 @@ update_from_url() {
         return 1
     fi
     temporary="$(mktemp)"
-    if ! curl --fail --location --silent --show-error \
-        --proto '=https' --tlsv1.2 \
-        "$manifest_url" -o "$temporary"; then
+    local status
+    status="$(curl --location --silent --show-error \
+        --proto '=https' --tlsv1.2 --write-out '%{http_code}' \
+        "$manifest_url" -o "$temporary")" || status="000"
+    if [[ "$status" == 404 && -z "${1:-}" ]]; then
+        status="$(curl --location --silent --show-error \
+            --proto '=https' --tlsv1.2 --write-out '%{http_code}' \
+            "$legacy_manifest_url" -o "$temporary")" || status="000"
+    fi
+    if [[ "$status" != 200 ]]; then
+        echo "El canal del puente respondió con HTTP $status." >&2
         rm -f "$temporary"
         return 1
     fi

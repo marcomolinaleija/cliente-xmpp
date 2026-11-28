@@ -496,7 +496,7 @@ function Invoke-LegacyMigration {
             if ($LASTEXITCODE -ne 0) { throw "No se pudo leer la imagen activa." }
             $savedImage = $imageJson | ConvertFrom-Json
             if ($savedImage.schema_version -ne 1 -or
-                [string]$savedImage.image -notmatch '^ghcr\.io/marcomolinaleija/cliente-xmpp-bridge:v[1-9][0-9]*$' -or
+                [string]$savedImage.image -notmatch '^ghcr\.io/(can-apps|marcomolinaleija)/cliente-xmpp-bridge:v[1-9][0-9]*$' -or
                 [string]$savedImage.digest -notmatch '^sha256:[0-9a-f]{64}$' -or
                 [string]$savedImage.image_id -notmatch '^sha256:[0-9a-f]{64}$') {
                 throw "La identidad de imagen activa no es válida; se conserva la distribución anterior."

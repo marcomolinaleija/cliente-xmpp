@@ -33,7 +33,7 @@
 #define MyAppName "WhatsApp CAN"
 #define MyAppExeName "WhatsApp-CAN.exe"
 #define MyAppPublisher "Marco ML"
-#define MyAppURL "https://github.com/marcomolinaleija/cliente-xmpp"
+#define MyAppURL "https://github.com/can-apps/cliente-xmpp"
 
 [Setup]
 AppId={{90A40C2A-E8A1-41EE-97CF-E77AA6380698}

@@ -23,13 +23,23 @@ BRIDGE_CONTROL = "/usr/local/sbin/whatsapp-can-bridge"
 COMMAND_TIMEOUT_SECONDS = 45
 BRIDGE_UPDATE_TIMEOUT_SECONDS = 20 * 60
 BRIDGE_UPDATE_MANIFEST_URL = (
+    "https://raw.githubusercontent.com/can-apps/cliente-xmpp/main/"
+    "tools/wsl-appliance/bridge-update-manifest.json"
+)
+# Canal anterior a la transferencia a can-apps; sólo se consulta si el nuevo
+# responde 404 porque el repositorio todavía no se ha movido.
+LEGACY_BRIDGE_UPDATE_MANIFEST_URL = (
     "https://raw.githubusercontent.com/marcomolinaleija/cliente-xmpp/main/"
     "tools/wsl-appliance/bridge-update-manifest.json"
 )
 BRIDGE_IMAGE_MANAGER = "/usr/local/libexec/whatsapp-can-bridge-image"
-ALLOWED_BRIDGE_REPOSITORY = "ghcr.io/marcomolinaleija/cliente-xmpp-bridge"
+ALLOWED_BRIDGE_REPOSITORY = "ghcr.io/can-apps/cliente-xmpp-bridge"
+LEGACY_BRIDGE_REPOSITORY = "ghcr.io/marcomolinaleija/cliente-xmpp-bridge"
+ALLOWED_BRIDGE_REPOSITORIES = (ALLOWED_BRIDGE_REPOSITORY, LEGACY_BRIDGE_REPOSITORY)
 BRIDGE_IMAGE_PATTERN = re.compile(
-    rf"^{re.escape(ALLOWED_BRIDGE_REPOSITORY)}:v(?P<version>[1-9][0-9]*)$"
+    r"^(?:"
+    + "|".join(re.escape(repository) for repository in ALLOWED_BRIDGE_REPOSITORIES)
+    + r"):v(?P<version>[1-9][0-9]*)$"
 )
 BRIDGE_DIGEST_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
 MAX_UPDATE_MANIFEST_BYTES = 64 * 1024
@@ -78,7 +88,7 @@ class LocalBridgeService:
         platform_name: str | None = None,
         runner: CommandRunner = subprocess.run,
         process_factory: ProcessFactory = subprocess.Popen,
-        update_manifest_url: str = BRIDGE_UPDATE_MANIFEST_URL,
+        update_manifest_url: str | None = None,
     ) -> None:
         local_app_data = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
         configured_connection_file = os.environ.get(
@@ -104,7 +114,11 @@ class LocalBridgeService:
         self.platform_name = platform_name or os.name
         self._runner = runner
         self._process_factory = process_factory
-        self.update_manifest_url = update_manifest_url
+        self.update_manifest_urls: tuple[str, ...] = (
+            (update_manifest_url,)
+            if update_manifest_url
+            else (BRIDGE_UPDATE_MANIFEST_URL, LEGACY_BRIDGE_UPDATE_MANIFEST_URL)
+        )
         self._keepalive_lock = threading.Lock()
         self._keepalive_process: subprocess.Popen[bytes] | None = None
         self._closed = False
@@ -346,17 +360,28 @@ class LocalBridgeService:
         return completed
 
     def _load_update_manifest(self) -> dict[str, Any]:
+        last_index = len(self.update_manifest_urls) - 1
+        for index, url in enumerate(self.update_manifest_urls):
+            try:
+                return self._load_update_manifest_from(url)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404 and index < last_index:
+                    continue
+                raise LocalBridgeError(
+                    f"El canal del puente respondió con HTTP {exc.code}."
+                ) from exc
+        raise LocalBridgeError("No hay un canal estable del puente configurado.")
+
+    def _load_update_manifest_from(self, url: str) -> dict[str, Any]:
         request = urllib.request.Request(
-            self.update_manifest_url,
+            url,
             headers={"User-Agent": "WhatsApp-CAN-Bridge-Updater"},
         )
         try:
             with urllib.request.urlopen(request, timeout=15) as response:
                 payload = response.read(MAX_UPDATE_MANIFEST_BYTES + 1)
-        except urllib.error.HTTPError as exc:
-            raise LocalBridgeError(
-                f"El canal del puente respondió con HTTP {exc.code}."
-            ) from exc
+        except urllib.error.HTTPError:
+            raise
         except (OSError, urllib.error.URLError) as exc:
             raise LocalBridgeError("No se pudo consultar el canal estable del puente.") from exc
         if len(payload) > MAX_UPDATE_MANIFEST_BYTES:

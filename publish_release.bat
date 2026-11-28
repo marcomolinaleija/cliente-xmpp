@@ -7,7 +7,7 @@ REM  WhatsApp CAN - Publicador de releases estables
 REM  No almacena credenciales: usa la sesión existente de GitHub CLI.
 REM =====================================================================
 
-set "REPO=marcomolinaleija/cliente-xmpp"
+set "REPO="
 set "PROJECT_ROOT=%~dp0"
 set "RELEASE_DIR=%PROJECT_ROOT%release"
 set "NOTES_FILE=%PROJECT_ROOT%release_notes.txt"
@@ -236,9 +236,15 @@ if not defined REMOTE_URL (
     echo ERROR: No existe el remoto origin.
     exit /b 1
 )
-git remote get-url origin 2>nul | findstr /I /L /C:"marcomolinaleija/cliente-xmpp" >nul
-if errorlevel 1 (
-    echo ERROR: El remoto origin no corresponde a %REPO%.
+REM Acepta el repositorio de can-apps y, durante la transferencia, el anterior.
+git remote get-url origin 2>nul | findstr /I /L /C:"can-apps/cliente-xmpp" >nul
+if not errorlevel 1 set "REPO=can-apps/cliente-xmpp"
+if not defined REPO (
+    git remote get-url origin 2>nul | findstr /I /L /C:"marcomolinaleija/cliente-xmpp" >nul
+    if not errorlevel 1 set "REPO=marcomolinaleija/cliente-xmpp"
+)
+if not defined REPO (
+    echo ERROR: El remoto origin no corresponde a can-apps/cliente-xmpp.
     exit /b 1
 )
 

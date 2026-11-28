@@ -60,7 +60,7 @@ if $image_bundle; then
     bridge_image="$(jq -er '.image | strings' "$metadata")"
     bridge_digest="$(jq -er '.digest | strings' "$metadata")"
     archive="$(jq -er '.archive | strings' "$metadata")"
-    [[ "$bridge_image" =~ ^ghcr\.io/marcomolinaleija/cliente-xmpp-bridge:v[1-9][0-9]*$ ]]
+    [[ "$bridge_image" =~ ^ghcr\.io/(can-apps|marcomolinaleija)/cliente-xmpp-bridge:v[1-9][0-9]*$ ]]
     [[ "$bridge_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
     [[ "$archive" == "slidge-${bridge_image##*:}.oci" ]]
     expected_id="$(jq -er '.image_id | strings' "$metadata")"

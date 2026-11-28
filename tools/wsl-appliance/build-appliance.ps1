@@ -85,7 +85,7 @@ try {
         $bundleMetadata = Get-Content -LiteralPath $bundleMetadataPath -Raw | ConvertFrom-Json
         if ($bundleMetadata.schema_version -ne 1 -or
             $bundleMetadata.voice -ne $true -or
-            [string]$bundleMetadata.image -notmatch '^ghcr\.io/marcomolinaleija/cliente-xmpp-bridge:v[1-9][0-9]*$' -or
+            [string]$bundleMetadata.image -notmatch '^ghcr\.io/(can-apps|marcomolinaleija)/cliente-xmpp-bridge:v[1-9][0-9]*$' -or
             [string]$bundleMetadata.digest -notmatch '^sha256:[0-9a-f]{64}$' -or
             [string]$bundleMetadata.image_id -notmatch '^sha256:[0-9a-f]{64}$' -or
             [string]$bundleMetadata.archive_sha256 -notmatch '^[0-9a-f]{64}$' -or

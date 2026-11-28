@@ -9,6 +9,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -20,7 +21,10 @@ from cliente_xmpp.config.settings import (
     SettingsStore,
 )
 from cliente_xmpp.local_bridge import (
+    BRIDGE_IMAGE_PATTERN,
+    BRIDGE_UPDATE_MANIFEST_URL,
     BRIDGE_UPDATE_TIMEOUT_SECONDS,
+    LEGACY_BRIDGE_UPDATE_MANIFEST_URL,
     LocalBridgeConnection,
     LocalBridgeError,
     LocalBridgeService,
@@ -639,6 +643,82 @@ class LocalBridgeServiceTests(unittest.TestCase):
             self.assertEqual(result.target_digest, f"sha256:{'2' * 64}")
             self.assertIn("test", commands[1])
             self.assertEqual(commands[2][-1], "status")
+
+    def test_update_manifest_falls_back_to_legacy_channel_and_accepts_can_apps_image(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            connection_file, _ca_file = self._contract(directory)
+
+            def runner(
+                command: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[bytes]:
+                if command[1:] == ["--list", "--quiet"]:
+                    stdout = "WhatsAppCAN-Bridge\n".encode("utf-16-le")
+                elif command[-1] == "status":
+                    stdout = json.dumps(
+                        {
+                            "bridge": {
+                                "image": "ghcr.io/marcomolinaleija/cliente-xmpp-bridge:v25",
+                                "digest": f"sha256:{'1' * 64}",
+                            }
+                        }
+                    ).encode()
+                else:
+                    stdout = b""
+                return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr=b"")
+
+            response = Mock()
+            response.read.return_value = json.dumps(
+                {
+                    "schema_version": 1,
+                    "channel": "stable",
+                    "bridge_version": 27,
+                    "image": "ghcr.io/can-apps/cliente-xmpp-bridge:v27",
+                    "digest": f"sha256:{'2' * 64}",
+                }
+            ).encode()
+            response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock(return_value=False)
+            requested: list[str] = []
+
+            def urlopen(request: object, **_kwargs: object) -> Mock:
+                url = request.full_url  # type: ignore[attr-defined]
+                requested.append(url)
+                if "/can-apps/" in url:
+                    raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+                return response
+
+            service = LocalBridgeService(
+                connection_file=connection_file,
+                platform_name="nt",
+                runner=runner,
+            )
+            with patch("cliente_xmpp.local_bridge.urllib.request.urlopen", side_effect=urlopen):
+                result = service.check_for_update()
+
+            self.assertEqual(
+                requested, [BRIDGE_UPDATE_MANIFEST_URL, LEGACY_BRIDGE_UPDATE_MANIFEST_URL]
+            )
+            self.assertTrue(result.update_available)
+            self.assertEqual(result.target_image, "ghcr.io/can-apps/cliente-xmpp-bridge:v27")
+
+    def test_update_manifest_rejects_unrelated_repository_and_non_404_errors(self) -> None:
+        self.assertIsNone(
+            BRIDGE_IMAGE_PATTERN.fullmatch("ghcr.io/otra-org/cliente-xmpp-bridge:v27")
+        )
+        service = LocalBridgeService(platform_name="nt")
+        calls: list[str] = []
+
+        def urlopen(request: object, **_kwargs: object) -> Mock:
+            url = request.full_url  # type: ignore[attr-defined]
+            calls.append(url)
+            raise urllib.error.HTTPError(url, 500, "Error", {}, None)
+
+        with patch("cliente_xmpp.local_bridge.urllib.request.urlopen", side_effect=urlopen):
+            with self.assertRaisesRegex(LocalBridgeError, "HTTP 500"):
+                service._load_update_manifest()
+        self.assertEqual(calls, [BRIDGE_UPDATE_MANIFEST_URL])
 
     def test_local_post_update_verification_does_not_require_internet(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

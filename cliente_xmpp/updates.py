@@ -24,9 +24,13 @@ from cliente_xmpp import __version__
 LOGGER = logging.getLogger(__name__)
 APP_EXECUTABLE = "WhatsApp-CAN.exe"
 UPDATER_EXECUTABLE = "update.exe"
-DEFAULT_RELEASE_API = (
+DEFAULT_RELEASE_API = "https://api.github.com/repos/can-apps/cliente-xmpp/releases/latest"
+# Feed anterior a la transferencia a la organización can-apps. Sólo se consulta
+# cuando el feed nuevo responde 404 (el repositorio todavía no se ha movido).
+LEGACY_RELEASE_API = (
     "https://api.github.com/repos/marcomolinaleija/cliente-xmpp/releases/latest"
 )
+DEFAULT_RELEASE_APIS = (DEFAULT_RELEASE_API, LEGACY_RELEASE_API)
 UPDATE_API_ENV = "WHATSAPP_CAN_UPDATE_API_URL"
 UPDATE_TOKEN_ENV = "WHATSAPP_CAN_GITHUB_TOKEN"
 SOURCE_CHECK_ENV = "WHATSAPP_CAN_UPDATE_CHECK"
@@ -36,6 +40,10 @@ VERSION_PATTERN = re.compile(r"(?<!\d)(\d+(?:\.\d+){1,3})(?!\d)")
 
 class UpdateCheckError(RuntimeError):
     """Raised when a release is present but is not safe or usable."""
+
+
+class UpdateFeedNotFoundError(UpdateCheckError):
+    """Raised when the release feed answers 404."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +88,11 @@ def _load_release_json(api_url: str, timeout: float) -> dict[str, Any]:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             payload = response.read(2_000_001)
     except urllib.error.HTTPError as exc:
-        if exc.code in {401, 403, 404}:
+        if exc.code == 404:
+            raise UpdateFeedNotFoundError(
+                "El feed de actualizaciones no es público o no está disponible."
+            ) from exc
+        if exc.code in {401, 403}:
             raise UpdateCheckError(
                 "El feed de actualizaciones no es público o no está disponible."
             ) from exc
@@ -162,8 +174,18 @@ def check_for_update(
     api_url: str | None = None,
     timeout: float = 10.0,
 ) -> UpdateInfo | None:
-    url = api_url or os.environ.get(UPDATE_API_ENV, "").strip() or DEFAULT_RELEASE_API
-    return release_from_payload(_load_release_json(url, timeout), current_version)
+    url = api_url or os.environ.get(UPDATE_API_ENV, "").strip()
+    if url:
+        return release_from_payload(_load_release_json(url, timeout), current_version)
+    for index, candidate in enumerate(DEFAULT_RELEASE_APIS):
+        try:
+            payload = _load_release_json(candidate, timeout)
+        except UpdateFeedNotFoundError:
+            if index == len(DEFAULT_RELEASE_APIS) - 1:
+                raise
+            continue
+        return release_from_payload(payload, current_version)
+    raise AssertionError("DEFAULT_RELEASE_APIS no puede estar vacío")
 
 
 def _runtime_directory() -> Path:

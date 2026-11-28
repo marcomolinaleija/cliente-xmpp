@@ -5,6 +5,7 @@ import argparse
 import ast
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -13,7 +14,10 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-REPOSITORY = "marcomolinaleija/cliente-xmpp"
+REPOSITORY = "can-apps/cliente-xmpp"
+# Repositorio previo a la transferencia; se acepta mientras origin siga apuntando ahí.
+LEGACY_REPOSITORY = "marcomolinaleija/cliente-xmpp"
+REPOSITORIES = (REPOSITORY, LEGACY_REPOSITORY)
 TAG_PATTERN = re.compile(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 
 
@@ -72,14 +76,30 @@ def check_releases(tag: str, releases: list[dict]) -> None:
             raise ValueError("No se publicará como latest una versión anterior o igual")
 
 
+def repository_for_origin(origin: str) -> str:
+    for repository in REPOSITORIES:
+        if origin in (f"https://github.com/{repository}", f"https://github.com/{repository}.git",
+                      f"git@github.com:{repository}.git"):
+            return repository
+    raise ValueError("origin no corresponde al repositorio oficial")
+
+
+def origin_repository(root: Path) -> str:
+    return repository_for_origin(command(["git", "remote", "get-url", "origin"], root))
+
+
+def publish_repository() -> str:
+    # En Actions, el workflow sólo corre en uno de REPOSITORIES y preflight ya
+    # comprobó que origin coincide; GITHUB_REPOSITORY indica cuál de los dos es.
+    repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    return repository if repository in REPOSITORIES else REPOSITORY
+
+
 def preflight(tag: str, root: Path, expected_commit: str | None = None) -> tuple[str, str]:
     version = source_version(tag, root)
     if command(["git", "status", "--porcelain", "--untracked-files=normal"], root):
         raise ValueError("La publicación exige un árbol limpio")
-    origin = command(["git", "remote", "get-url", "origin"], root)
-    if origin not in (f"https://github.com/{REPOSITORY}", f"https://github.com/{REPOSITORY}.git",
-                      f"git@github.com:{REPOSITORY}.git"):
-        raise ValueError("origin no corresponde al repositorio oficial")
+    repository = origin_repository(root)
     commit = command(["git", "rev-parse", "HEAD"], root)
     if expected_commit is not None and commit != expected_commit:
         raise ValueError("El checkout no corresponde al commit que se compiló")
@@ -92,7 +112,7 @@ def preflight(tag: str, root: Path, expected_commit: str | None = None) -> tuple
     if remote_tag_commit(remote, tag) != commit:
         raise ValueError("La etiqueta remota cambió; no se publicará esta compilación")
     pages = json.loads(command([
-        "gh", "api", f"repos/{REPOSITORY}/releases?per_page=100", "--paginate", "--slurp",
+        "gh", "api", f"repos/{repository}/releases?per_page=100", "--paginate", "--slurp",
     ], root))
     check_releases(tag, [release for page in pages for release in page])
     return version, commit
@@ -127,27 +147,28 @@ def verify_artifacts(root: Path, version: str, mode: str) -> list[Path]:
 
 def publish(tag: str, root: Path, mode: str, expected_commit: str) -> str:
     version, _ = preflight(tag, root, expected_commit)
+    repository = publish_repository()
     assets = verify_artifacts(root, version, mode)
     from tools.ci.notify_telegram import report_progress
 
     report_progress("draft")
     command([
         "gh", "release", "create", tag, *(str(path) for path in assets),
-        "--repo", REPOSITORY, "--verify-tag", "--draft", "--latest=false",
+        "--repo", repository, "--verify-tag", "--draft", "--latest=false",
         "--title", f"WhatsApp CAN {version}", "--notes-file", str(root / "release_notes.txt"),
     ], root)
     # Keep an incomplete release as a draft; never delete or rewrite the pushed tag.
     with tempfile.TemporaryDirectory(prefix="can-release-verification-") as folder:
         report_progress("asset_verification")
-        command(["gh", "release", "download", tag, "--repo", REPOSITORY,
+        command(["gh", "release", "download", tag, "--repo", repository,
                  "--dir", folder], root)
         for asset in assets:
             if sha256(Path(folder) / asset.name) != sha256(asset):
                 raise ValueError(f"El asset descargado no coincide: {asset.name}")
     report_progress("publishing")
-    command(["gh", "release", "edit", tag, "--repo", REPOSITORY,
+    command(["gh", "release", "edit", tag, "--repo", repository,
              "--draft=false", "--latest"], root)
-    result = json.loads(command(["gh", "release", "view", tag, "--repo", REPOSITORY,
+    result = json.loads(command(["gh", "release", "view", tag, "--repo", repository,
                                 "--json", "isDraft,isPrerelease,url"], root))
     if result["isDraft"] or result["isPrerelease"]:
         raise ValueError("La release no quedó publicada como estable")

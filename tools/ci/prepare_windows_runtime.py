@@ -60,9 +60,10 @@ def install_runtime(archive_path: Path, manifest: dict, root: Path) -> None:
 
 def main() -> None:
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    if not manifest["url"].startswith(
-        "https://github.com/marcomolinaleija/cliente-xmpp/releases/download/"
-    ):
+    if not manifest["url"].startswith((
+        "https://github.com/can-apps/cliente-xmpp/releases/download/",
+        "https://github.com/marcomolinaleija/cliente-xmpp/releases/download/",
+    )):
         raise ValueError("El runtime debe proceder de una release HTTPS de este repositorio")
     with tempfile.TemporaryDirectory(prefix="can-ci-runtime-") as folder:
         archive = Path(folder) / "runtime.zip"

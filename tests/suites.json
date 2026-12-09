@@ -309,6 +309,10 @@
       "area": "media",
       "layer": "fast"
     },
+    "test_sound_stickers": {
+      "area": "media",
+      "layer": "fast"
+    },
     "test_patch_slidge_admin_commands": {
       "area": "bridge",
       "layer": "contracts"

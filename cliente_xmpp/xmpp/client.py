@@ -35,6 +35,7 @@ from cliente_xmpp.audio.opus import (
 from cliente_xmpp.config.settings import ConnectionSettings
 from cliente_xmpp.media.downloads import sanitize_upload_filename
 from cliente_xmpp.media.outgoing_stickers import prepare_outgoing_sticker
+from cliente_xmpp.media.sound_stickers import looks_like_sound_sticker, sound_sticker_display_text
 from cliente_xmpp.media.stickers import looks_like_bridge_sticker, sticker_display_text
 from cliente_xmpp.models.chat import (
     Chat,
@@ -4966,6 +4967,8 @@ class BridgeXmppClient(ClientXMPP):
 
         if is_sticker:
             description = "" if body == media_url else body
+            if looks_like_sound_sticker(media_filename=media_filename, media_url=media_url):
+                return sound_sticker_display_text(description)
             return sticker_display_text(description)
 
         # A message may contain prose followed by a URL. It is not an

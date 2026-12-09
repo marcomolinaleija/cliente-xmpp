@@ -221,10 +221,11 @@ class MessageListShortcutTests(unittest.TestCase):
 
 
 class VoiceNoteEnterTests(unittest.TestCase):
-    def _window(self, plays: bool) -> SimpleNamespace:
+    def _window(self, plays: bool, sound_sticker: bool = False) -> SimpleNamespace:
         return SimpleNamespace(
             conversation=SimpleNamespace(
                 selected_message=lambda: None,
+                play_selected_sound_sticker=Mock(return_value=sound_sticker),
                 message_selection_mode=False,
                 focus_quoted_message_button=lambda: False,
                 speak_selected_text_message=lambda: False,
@@ -243,6 +244,12 @@ class VoiceNoteEnterTests(unittest.TestCase):
         window = self._window(plays=True)
         MainWindow._on_messages_key_down(window, _Key(wx.WXK_RETURN))
         window.conversation.play_selected_audio.assert_called_once()
+        window.conversation.open_selected_message_reader.assert_not_called()
+
+    def test_enter_plays_a_sound_sticker_instead_of_opening_it(self) -> None:
+        window = self._window(plays=False, sound_sticker=True)
+        MainWindow._on_messages_key_down(window, _Key(wx.WXK_RETURN))
+        window.conversation.play_selected_sound_sticker.assert_called_once()
         window.conversation.open_selected_message_reader.assert_not_called()
 
     def test_enter_on_text_still_opens_the_reader(self) -> None:

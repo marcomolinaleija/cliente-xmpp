@@ -12,6 +12,11 @@ from urllib.request import Request, urlopen
 from cliente_xmpp.config.settings import APP_DIR
 from cliente_xmpp.formatting import format_duration
 from cliente_xmpp.media.links import is_link_preview, link_description
+from cliente_xmpp.media.sound_stickers import (
+    is_sound_sticker_message,
+    sound_sticker_audio_path,
+    sound_sticker_display_text,
+)
 from cliente_xmpp.models.chat import Message
 
 DOWNLOADS_DIR = APP_DIR / "downloads"
@@ -180,6 +185,10 @@ def media_description(message: Message) -> str:
         return link_description(message)
 
     alt_text = message.media_alt_text.strip()
+    if message.is_sticker and is_sound_sticker_message(message):
+        # The sound must stay audible in the label, whatever description replaces the text.
+        return sound_sticker_display_text(alt_text or message.body)
+
     if alt_text and (message.is_sticker or message.media_kind == "image"):
         label = "Sticker" if message.is_sticker else "Foto"
         return f"{label}: {alt_text}"
@@ -247,17 +256,28 @@ def delete_local_media_file(
         return None, None
 
     path = Path(raw_path)
+    # A sound sticker's audio is part of the same local copy as its image.
+    companion = sound_sticker_audio_path(message)
     if managed_only:
-        resolved = path.resolve(strict=False)
         managed_roots = (DOWNLOADS_DIR, APP_DIR / "clipboard")
-        if not any(
-            resolved == root.resolve(strict=False) or root.resolve(strict=False) in resolved.parents
-            for root in managed_roots
-        ):
+
+        def is_managed(candidate: Path) -> bool:
+            resolved = candidate.resolve(strict=False)
+            return any(
+                resolved == root.resolve(strict=False)
+                or root.resolve(strict=False) in resolved.parents
+                for root in managed_roots
+            )
+
+        if not is_managed(path):
             return None, None
+        if companion is not None and not is_managed(companion):
+            companion = None
     message.media_local_path = ""
     try:
         path.unlink(missing_ok=True)
+        if companion is not None and not companion.is_symlink():
+            companion.unlink(missing_ok=True)
     except OSError as exc:
         return path, exc
     return path, None

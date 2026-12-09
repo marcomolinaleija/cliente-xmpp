@@ -18,6 +18,11 @@ from cliente_xmpp.media.downloads import (
     media_description,
 )
 from cliente_xmpp.media.links import is_link_preview
+from cliente_xmpp.media.sound_stickers import (
+    is_sound_sticker_message,
+    sound_audio_candidates,
+    sound_sticker_audio_path,
+)
 from cliente_xmpp.models.assistants import (
     MAX_ASSISTANT_SUGGESTIONS,
     AssistantApproval,
@@ -1081,13 +1086,32 @@ class ConversationPanel(wx.Panel):
     def play_audio_message(self, message: Message) -> bool:
         return self._play_audio_message(message, None)
 
+    def play_selected_sound_sticker(self) -> bool:
+        """Play a sound sticker's audio on demand; like WhatsApp, it never plays by itself."""
+        if getattr(self, "_message_selection_mode", False):
+            return False
+        message = self.selected_message()
+        if message is None or message.retracted or not is_sound_sticker_message(message):
+            return False
+        audio = sound_sticker_audio_path(message)
+        if audio is None:
+            if message.media_url and self.on_audio_download_requested is not None:
+                self.on_audio_download_requested(message)
+                self._speaker.speak("Descargando sticker con sonido")
+                return True
+            return False
+        return self._play_audio_message(message, None, source_override=str(audio))
+
     def _play_audio_message(
         self,
         message: Message,
         row_index: int | None,
         source_override: str = "",
     ) -> bool:
-        if message.retracted or not (message.audio_url or message.media_kind == "audio"):
+        if message.retracted:
+            return False
+        sound_sticker = bool(source_override) and is_sound_sticker_message(message)
+        if not (message.audio_url or message.media_kind == "audio" or sound_sticker):
             return False
 
         audio_source = source_override or self._audio_source(message)
@@ -1160,7 +1184,11 @@ class ConversationPanel(wx.Panel):
             self._pending_video_message = None
 
         source = local_path or self._audio_source(message)
-        if source and source == self._current_audio_source:
+        sources = {source} if source else set()
+        if local_path:
+            # A sound sticker plays its companion audio, which is deleted with the image.
+            sources.update(str(path) for path in sound_audio_candidates(Path(local_path)))
+        if self._current_audio_source and self._current_audio_source in sources:
             self._audio_autoplay_timer.Stop()
             self._current_audio_row_index = None
             self._current_audio_source = ""

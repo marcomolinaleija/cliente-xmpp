@@ -8,6 +8,7 @@ from pathlib import Path
 
 from cliente_xmpp.config.settings import APP_DIR
 from cliente_xmpp.media.downloads import sanitize_filename
+from cliente_xmpp.media.sound_stickers import sound_audio_candidates
 from cliente_xmpp.storage.message_store import (
     DATABASE_PATH,
     DatabaseAudit,
@@ -460,7 +461,12 @@ class StorageManager:
         result: dict[str, StorageMediaRecord] = {}
         for record in records:
             if record.local_path:
-                result.setdefault(_path_key(Path(record.local_path)), record)
+                local_path = Path(record.local_path)
+                result.setdefault(_path_key(local_path), record)
+                if record.is_sticker:
+                    # A sound sticker's audio is referenced through its image.
+                    for companion in sound_audio_candidates(local_path):
+                        result.setdefault(_path_key(companion), record)
         return result
 
     def _chats_by_directory(

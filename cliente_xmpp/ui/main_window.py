@@ -68,6 +68,12 @@ from cliente_xmpp.media.links import (
     is_link_preview,
     message_links,
 )
+from cliente_xmpp.media.sound_stickers import (
+    SoundSticker,
+    is_sound_sticker_message,
+    sound_sticker_display_text,
+    unpack_sound_sticker,
+)
 from cliente_xmpp.media.sticker_creation import (
     can_create_sticker,
     message_sticker_description,
@@ -6241,6 +6247,13 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
         ):
             if getattr(self.conversation, "message_selection_mode", False):
                 return
+            if (
+                not event.AltDown()
+                and not event.ControlDown()
+                and not event.ShiftDown()
+                and self.conversation.play_selected_sound_sticker()
+            ):
+                return
             message = self.conversation.selected_message()
             if (
                 message
@@ -7294,6 +7307,17 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
                             mime="image/webp",
                             filename=lottie_sticker_path.name,
                         )
+                elif is_sound_sticker_message(message):
+                    sound = unpack_sound_sticker(downloaded.path)
+                    if sound is not None:
+                        lottie_sticker_path = sound.image
+                        lottie_description = sound.description
+                        downloaded = DownloadedMedia(
+                            path=sound.image,
+                            size=sound.image.stat().st_size,
+                            mime=message.media_mime,
+                            filename=sound.image.name,
+                        )
                 duration = (
                     media_duration_seconds(downloaded.path)
                     if message.media_kind == "audio"
@@ -7398,7 +7422,10 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
         message.media_local_path = str(downloaded.path)
         if normalized_lottie_sticker:
             message.is_sticker = True
-            message.body = self._lottie_sticker_display_text(message, lottie_description)
+            if is_sound_sticker_message(message):
+                message.body = self._sound_sticker_text(message, lottie_description)
+            else:
+                message.body = self._lottie_sticker_display_text(message, lottie_description)
         else:
             message.media_size = downloaded.size
             message.media_mime = downloaded.mime or message.media_mime
@@ -7453,18 +7480,27 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
         if getattr(self, "_storage_reset_in_progress", False):
             return
         may_be_lottie_sticker = self._message_may_be_lottie_sticker(message)
-        if not (message.media_kind == "audio" or message.is_sticker or may_be_lottie_sticker):
+        sound_sticker = is_sound_sticker_message(message)
+        if not (
+            message.media_kind == "audio"
+            or message.is_sticker
+            or may_be_lottie_sticker
+            or sound_sticker
+        ):
             return
         if not (message.audio_url or message.media_url):
             return
 
         path = local_media_path(message)
         if path is not None:
-            if may_be_lottie_sticker and not message.is_sticker:
+            if sound_sticker and path.suffix.casefold() == ".cansoundsticker":
+                self._normalize_cached_sound_sticker(message, path)
+            elif may_be_lottie_sticker and not message.is_sticker:
                 self._normalize_cached_lottie_sticker(message, path)
             return
 
-        if message.outgoing and not may_be_lottie_sticker:
+        # Sound stickers sent from the phone also need their package unpacked to be playable.
+        if message.outgoing and not (may_be_lottie_sticker or sound_sticker):
             return
 
         key = self._auto_media_download_key(message)
@@ -7501,6 +7537,39 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
             )
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _normalize_cached_sound_sticker(self, message: Message, source: Path) -> None:
+        key = self._auto_media_download_key(message)
+        if key in self.auto_downloading_media_keys:
+            return
+        self.auto_downloading_media_keys.add(key)
+
+        def worker() -> None:
+            sound = unpack_sound_sticker(source)
+            wx.CallAfter(self._finish_cached_sound_sticker_normalization, message, sound)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    @staticmethod
+    def _sound_sticker_text(message: Message, description: str) -> str:
+        if not description.strip() and message.body != message.media_url:
+            description = message.body
+        return sound_sticker_display_text(description)
+
+    def _finish_cached_sound_sticker_normalization(
+        self,
+        message: Message,
+        sound: SoundSticker | None,
+    ) -> None:
+        self._discard_auto_media_download(message)
+        if sound is None or message.retracted:
+            return
+        message.media_local_path = str(sound.image)
+        message.is_sticker = True
+        message.body = self._sound_sticker_text(message, sound.description)
+        self._persist_message_media_path(message)
+        self.conversation.refresh_message(message)
+        self._update_chat_from_message(message)
 
     def _finish_cached_lottie_sticker_normalization(
         self,

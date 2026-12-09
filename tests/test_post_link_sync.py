@@ -18,6 +18,7 @@ from cliente_xmpp.models.chat import Chat
 from cliente_xmpp.xmpp.client import BridgeXmppClient
 from cliente_xmpp.xmpp.events import (
     ChatActivityLoaded,
+    ChatDisplayedSynced,
     MessageReceived,
     RosterChanged,
     WhatsAppLinkState,
@@ -30,6 +31,7 @@ COMPONENT = "whatsapp.example.test"
 CONTACT = f"5550001@{COMPONENT}"
 ROOM = f"#120363000000000001@{COMPONENT}"
 HISTORY_NS = "urn:can:whatsapp:history:0"
+READ_SYNC_NS = "urn:can:whatsapp:read:0"
 
 
 def close_coroutine(coroutine):
@@ -164,6 +166,31 @@ class UnreadSummaryTests(ClientCase):
                        self.summary(chat="someone@other.example.test"),
                        self.summary(count="-1"), self.summary(count="many")):
             with self.subTest(xml=ET.tostring(stanza.xml)[:60]):
+                self.events.clear()
+                self.client._on_message(stanza)
+                self.assertEqual(self.events, [])  # Never a chat message either.
+
+
+class OwnReadSyncTests(ClientCase):
+    """A 1:1 chat read on the phone while this client was closed (offline-delivered)."""
+
+    def read(self, sender=COMPONENT, chat=CONTACT, mid="m-1"):
+        return self.stanza(f'''<message xmlns="jabber:client" from="{sender}" to="{ACCOUNT}"
+            type="normal"><read xmlns="{READ_SYNC_NS}" chat="{chat}" id="{mid}"/>
+            <delay xmlns="urn:xmpp:delay" stamp="{stamp(-timedelta(minutes=5))}"/>
+            </message>''')
+
+    def test_bridge_read_moves_the_horizon_like_a_carbon_marker(self):
+        self.client._on_message(self.read())
+        self.assertEqual(self.events, [ChatDisplayedSynced(chat_jid=CONTACT, message_id="m-1")])
+
+    def test_untrusted_or_malformed_reads_are_dropped_silently(self):
+        self.client._group_chat_jids.add(ROOM)
+        for stanza in (self.read(sender="intruder@example.test"),
+                       self.read(sender=f"{COMPONENT}/resource-is-fine-but-chat-is-foreign",
+                                 chat="someone@other.example.test"),
+                       self.read(chat=ROOM), self.read(mid=""), self.read(mid="x" * 300)):
+            with self.subTest(xml=ET.tostring(stanza.xml)[:80]):
                 self.events.clear()
                 self.client._on_message(stanza)
                 self.assertEqual(self.events, [])  # Never a chat message either.

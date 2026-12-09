@@ -181,6 +181,8 @@ MESSAGE_RETRACT_NS = "urn:xmpp:message-retract:1"
 MESSAGE_CORRECT_NS = "urn:xmpp:message-correct:0"
 DELAY_NS = "urn:xmpp:delay"
 CAN_HISTORY_NS = "urn:can:whatsapp:history:0"
+CAN_READ_SYNC_NS = "urn:can:whatsapp:read:0"
+MAX_READ_SYNC_ID_CHARS = 256
 ROSTER_UPDATE_DEBOUNCE_SECONDS = 1.0
 # Bridge phases with no linked WhatsApp account: the next "connected" is a new link.
 WHATSAPP_UNLINKED_STATUSES = frozenset({
@@ -528,6 +530,34 @@ class BridgeXmppClient(ClientXMPP):
         ))
         return True
 
+    def _emit_own_read_sync(self, msg: object, bare_jid: str) -> bool:
+        """A 1:1 chat read on the phone, kept by the server while this client was closed."""
+        xml = getattr(msg, "xml", None)
+        node = xml.find(f"{{{CAN_READ_SYNC_NS}}}read") if xml is not None else None
+        if node is None:
+            return False
+        # Only the configured bridge, from its bare JID, may move a read horizon.
+        component = (
+            self._configured_local_whatsapp_component()
+            or self._configured_remote_whatsapp_component()
+        )
+        if not component or bare_jid != component:
+            return True
+        chat_jid = node.get("chat", "").strip()
+        marker_id = node.get("id", "").strip()
+        if (
+            not chat_jid
+            or "@" not in chat_jid
+            or chat_jid.split("@", 1)[1] != component
+            or chat_jid in self._group_chat_jids
+            or not marker_id
+            or len(marker_id) > MAX_READ_SYNC_ID_CHARS
+        ):
+            return True
+        # Applied like a carbon displayed marker: monotonic, and only once resolvable.
+        self._emit(ChatDisplayedSynced(chat_jid=chat_jid, message_id=marker_id))
+        return True
+
     def _on_disconnected(self, _event: object) -> None:
         linking = getattr(self, "_linking", None)
         if linking is not None:
@@ -627,6 +657,8 @@ class BridgeXmppClient(ClientXMPP):
         if self._handle_whatsapp_linking_hint(msg, bare_jid):
             return
         if self._emit_unread_summary(msg, bare_jid):
+            return
+        if self._emit_own_read_sync(msg, bare_jid):
             return
 
         self._emit_chat_state_from_message(bare_jid, message_type, msg)

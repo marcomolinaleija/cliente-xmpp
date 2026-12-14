@@ -77,10 +77,26 @@ categoría acotada de fallo, sin mensajes, IDs, claves ni errores completos.
 El código del cliente también ofrece **Info...** en mensajes propios de chats
 individuales. Esta vista muestra destinatario, fecha del mensaje y estado local
 (enviando, no enviado, enviado, entregado o leído); se actualiza cada dos segundos
-desde la memoria de CAN, sin consultas nuevas al puente. Las horas de entrega y
-lectura figuran como **No registrada en CAN**: el estado no proporciona esos
-horarios. Escape cierra el diálogo. Un cambio de cuenta detiene la actualización
-y retira la información anterior. La ausencia de un acuse no demuestra un fallo.
+desde la memoria de CAN. Escape cierra el diálogo. Un cambio de cuenta detiene la
+actualización y retira la información anterior. La ausencia de un acuse no
+demuestra un fallo.
+
+### Horas en chats individuales (pendiente de publicar en el puente)
+
+El puente guarda la hora que WhatsApp pone en cada acuse individual, en el mismo
+`message-info.sqlite3`, por cuenta, contacto canónico e ID nativo. El cliente las
+pide con el mismo IQ `urn:can:whatsapp:message-info:0`, dirigido al contacto, y
+conserva una copia local. La fuente vigente del puente está en el repositorio
+`puente-whatsapp`; `tools/bridge_message_info.py` es su copia para las pruebas.
+
+- La consulta no se solapa, se repite cada dos segundos mientras falte la lectura
+  y, tras un error, sólo se reintenta si cambia el estado del mensaje.
+- **No disponible** indica un acuse confirmado cuya hora no se conoce. Por ejemplo,
+  WhatsApp puede informar sólo la lectura; no se deduce la entrega a partir de ella.
+- **Sin confirmación** indica que el acuse no ha llegado.
+- Con v42 o anterior el puente no guarda estas horas: el diálogo conserva el estado
+  y avisa de que no hay información. Las horas previas a la actualización no se
+  recuperan.
 
 Para mensajes de grupos enviados desde el teléfono, CAN conserva por sala la
 identidad propia anunciada por la presencia MUC (estado 110 y occupant-id), aunque
@@ -105,7 +121,7 @@ ni una actualización del puente.
 4. Cerrar y abrir el diálogo; desconectar CAN y comprobar que conserva la copia
    local. Confirmar teclado, foco y lectura con NVDA.
 5. Confirmar que mensajes entrantes no ofrecen Info. En un mensaje propio de chat
-   individual, comprobar el estado local y el aviso de horas no registradas.
+   individual, comprobar el estado y las horas de entrega y lectura.
 6. Enviar desde el teléfono texto y audio a un grupo de prueba: deben aparecer
    como propios sin sumar no leídos. Comprobar Info y Eliminar sin efectuar una
    eliminación real salvo autorización. Revisar también texto, archivos,

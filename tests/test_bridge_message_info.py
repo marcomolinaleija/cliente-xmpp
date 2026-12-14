@@ -8,13 +8,16 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from xml.etree import ElementTree as ET
 
 from tools.bridge_message_info import (
     NAMESPACE,
     InfoStore,
+    handle_info,
     install,
     merge_rows,
     prepare_outgoing,
+    record_receipt,
     resolve_owned_message,
 )
 from tools.patch_slidge_message_info_v33 import (
@@ -111,10 +114,91 @@ class RecipientSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows, [])
 
 
+class DirectMessageInfoTests(unittest.IsolatedAsyncioTestCase):
+    CHAT = "15552222222@s.whatsapp.net"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = InfoStore(Path(directory.name) / "info.sqlite3")
+        self.addCleanup(self.store.executor.shutdown, wait=True)
+        self.contact = SimpleNamespace(
+            legacy_id=self.CHAT, nickname="Fixture", stored=SimpleNamespace(id=7))
+        ids = {(7, "origin", False): "native", (7, "unread", False): "other"}
+
+        @contextmanager
+        def orm():
+            yield object()
+
+        self.session = SimpleNamespace(
+            user_jid=SimpleNamespace(bare="me@example.test"),
+            bookmarks=SimpleNamespace(by_jid_only_if_exists=lambda jid: None),
+            contacts=SimpleNamespace(by_jid_only_if_exists=lambda jid: self.contact),
+            xmpp=SimpleNamespace(
+                _can_message_info_store=self.store,
+                store=SimpleNamespace(session=orm, id_map=SimpleNamespace(
+                    get_legacy=lambda _orm, key, xmpp, group: ids.get((key, xmpp, group)))),
+            ),
+        )
+
+    async def record(self, kind, timestamp, *, me=False, contact=True):
+        native = SimpleNamespace(ReceiptDelivered=1, ReceiptRead=2)
+        receipt = SimpleNamespace(
+            Chat=SimpleNamespace(IsGroup=False, JID="1555alias@s.whatsapp.net"),
+            Actor=SimpleNamespace(IsMe=me, JID="1555alias@s.whatsapp.net", LID="400@lid"),
+            Kind=kind, Timestamp=timestamp, MessageIDs=["native"],
+        )
+        with patch.dict(sys.modules, {
+            "tools.generated": SimpleNamespace(whatsapp=native),
+        }):
+            await record_receipt(self.session, receipt, self.contact if contact else None)
+
+    async def ask(self, message, reference=""):
+        from slixmpp.stanza import Iq
+
+        iq = Iq()
+        iq["type"], iq["from"] = "get", "me@example.test/fixture"
+        iq["to"] = "+15552222222@bridge.example.test"
+        attrs = {"id": message, "reference": reference}
+        iq.append(ET.Element(f"{{{NAMESPACE}}}info", attrs))
+        reply = Mock()
+        iq.reply = Mock(return_value=reply)
+        await handle_info(SimpleNamespace(get_session_from_jid=lambda jid: self.session), iq)
+        reply.send.assert_called_once_with()
+        return reply.append.call_args.args[0]
+
+    async def test_contact_receipts_are_saved_once_and_served_for_xmpp_and_native_ids(self):
+        await self.record(1, 3000)
+        await self.record(2, 4000)
+        await self.record(2, 1, me=True)
+        await self.record(2, 2, contact=False)
+        for args in (("origin",), ("native",), ("missing", "origin")):
+            with self.subTest(args=args):
+                node = await self.ask(*args)
+                self.assertEqual((node.get("id"), node.get("legacy-id")), (args[0], "native"))
+                self.assertEqual(len(node), 1)
+                self.assertEqual(
+                    (node[0].get("delivered-at"), node[0].get("read-at")), ("3000", "4000"))
+
+    async def test_known_message_without_receipts_is_empty_and_unknown_is_rejected(self):
+        from slixmpp.exceptions import XMPPError
+
+        self.assertEqual(len(await self.ask("unread")), 0)
+        self.assertIsNone(self.store.get("me@example.test", self.CHAT, "other"))
+        await self.record(1, 3000)
+        with self.assertRaises(XMPPError) as raised:
+            await self.ask("missing")
+        self.assertEqual(raised.exception.condition, "item-not-found")
+        # Another contact cannot reach this contact's receipts with the native ID.
+        self.contact = SimpleNamespace(
+            legacy_id="15553333333@s.whatsapp.net", stored=SimpleNamespace(id=8))
+        with self.assertRaises(XMPPError) as raised:
+            await self.ask("native")
+        self.assertEqual(raised.exception.condition, "item-not-found")
+
+
 class MessageInfoPatchTests(unittest.TestCase):
     def test_registration_uses_real_coroutine_callback_and_component_matcher(self):
-        from xml.etree import ElementTree as ET
-
         from slixmpp.stanza import Iq
 
         class Gateway:

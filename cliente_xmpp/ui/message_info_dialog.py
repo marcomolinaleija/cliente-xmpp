@@ -15,7 +15,9 @@ from cliente_xmpp.ui.theme import apply_theme
 
 InfoCallback = Callable[[GroupMessageInfo | None, str, bool], None]
 InfoLoader = Callable[[InfoCallback], None]
+DirectInfoLoader = Callable[[Message, InfoCallback], None]
 REFRESH_INTERVAL_MS = 2000
+NO_TIMES_SAVED = "El puente no guardó las horas de este mensaje."
 SECTION_TITLES = ("Leído", "Entregado", "Sin entrega confirmada")
 
 
@@ -42,32 +44,57 @@ def receipt_time(value: int) -> str:
         return "Fecha no disponible"
 
 
-def direct_message_info_text(message: Message, recipient: str) -> str:
-    """Report only local evidence; receipt arrival is not a WhatsApp timestamp."""
+def direct_receipt_times(info: GroupMessageInfo | None) -> tuple[int, int]:
+    """Return the earliest delivery and read times WhatsApp gave for one recipient."""
+    people = info.participants if info is not None else ()
+    return (
+        min((p.delivered_at for p in people if p.delivered_at), default=0),
+        min((p.read_at for p in people if p.read_at), default=0),
+    )
+
+
+def direct_message_info_text(
+    message: Message, recipient: str, info: GroupMessageInfo | None = None, status: str = "",
+) -> str:
+    """Report only known evidence; receipt arrival is not a WhatsApp timestamp."""
+    delivered_at, read_at = direct_receipt_times(info)
     state = {
         "pending": "Enviando", "failed": "No enviado", "sent": "Enviado",
         "received": "Entregado", "delivered": "Entregado",
         "displayed": "Leído", "read": "Leído",
     }.get(message.delivery_state, "Sin confirmación")
+    # A saved receipt can be newer than the local state, never the other way round.
+    if read_at:
+        state = "Leído"
+    elif delivered_at and state != "Leído":
+        state = "Entregado"
+    delivered = state in ("Entregado", "Leído")
+    read = state == "Leído"
     if message.retracted:
         state = "Eliminado"
     return (
         f"Destinatario: {recipient}\n"
         f"Fecha del mensaje: {receipt_time(int(message.sent_at.timestamp()))}\n"
         f"Estado: {state}\n"
-        "Hora de entrega: No registrada en CAN.\n"
-        "Hora de lectura: No registrada en CAN.\n\n"
-        "Información local: se actualiza con las confirmaciones que recibe CAN. "
-        "La falta de una confirmación no demuestra que el mensaje no haya llegado."
+        f"Hora de entrega: {_direct_time(delivered_at, delivered)}\n"
+        f"Hora de lectura: {_direct_time(read_at, read)}\n\n"
+        + (f"{status}\n" if status else "")
+        + "La falta de una confirmación no demuestra que el mensaje no haya llegado."
     )
 
 
+def _direct_time(value: int, confirmed: bool) -> str:
+    # Confirmed without a time: say so instead of inventing one from the other receipt.
+    return "No disponible" if confirmed and not value else receipt_time(value)
+
+
 class DirectMessageInfoDialog(wx.Dialog):
-    """Read an individual message from the wx-side cache, without bridge queries."""
+    """Show the local state at once and add the receipt times kept by the bridge."""
 
     def __init__(
         self, parent: wx.Window,
         loader: Callable[[], tuple[Message | None, str]], recipient: str,
+        info_loader: DirectInfoLoader | None = None,
     ) -> None:
         super().__init__(
             parent, title="Información del mensaje", size=(650, 400),
@@ -75,9 +102,16 @@ class DirectMessageInfoDialog(wx.Dialog):
         )
         self._loader = loader
         self._recipient = recipient
+        self._info_loader = info_loader
+        self._info: GroupMessageInfo | None = None
+        self._message: Message | None = None
+        self._status = ""
+        self._pending = False
+        self._request_id = 0
+        self._failed_state: tuple[str, str] | None = None
         self._active = True
         self.details = wx.TextCtrl(self, style=wx.TE_MULTILINE | wx.TE_READONLY)
-        self.details.SetName("Información local del mensaje individual")
+        self.details.SetName("Información del mensaje individual")
         close = wx.Button(self, wx.ID_CANCEL, "&Cerrar")
         box = wx.BoxSizer(wx.VERTICAL)
         box.Add(self.details, 1, wx.ALL | wx.EXPAND, 12)
@@ -103,7 +137,54 @@ class DirectMessageInfoDialog(wx.Dialog):
             self.details.ChangeValue(error or "El mensaje ya no está disponible.")
             self.deactivate()
             return
-        text = direct_message_info_text(message, self._recipient)
+        self._message = message
+        if self._info is not None and self._info.message_id != message.message_id:
+            self._info = None  # The optimistic ID was replaced by the confirmed one.
+        self._query(message)
+        self._render()
+
+    def _query(self, message: Message) -> None:
+        key = (message.message_id, message.delivery_state)
+        if (
+            self._info_loader is None or self._pending or not message.message_id
+            or message.delivery_state in ("pending", "failed")
+            or direct_receipt_times(self._info)[1]
+            # After an error, only a new confirmation justifies asking again.
+            or self._failed_state == key
+        ):
+            return
+        self._pending = True
+        self._request_id += 1
+        request_id = self._request_id
+        if self._info is None:
+            self._status = "Consultando al puente..."
+        self._info_loader(
+            message,
+            lambda info, error, final: self._loaded(request_id, key, info, error, final),
+        )
+
+    def _loaded(
+        self, request_id: int, key: tuple[str, str],
+        info: GroupMessageInfo | None, error: str, final: bool,
+    ) -> None:
+        if not self._active or request_id != self._request_id:
+            return
+        if info is not None and info.message_id == key[0]:
+            self._info = merge_message_info(self._info, info)
+        if final:
+            self._pending = False
+            self._failed_state = key if error else None
+            no_times = not any(direct_receipt_times(self._info))
+            confirmed = key[1] in ("received", "delivered", "displayed", "read")
+            self._status = error or (NO_TIMES_SAVED if no_times and confirmed else "")
+        self._render()
+
+    def _render(self) -> None:
+        if self._message is None:
+            return
+        text = direct_message_info_text(
+            self._message, self._recipient, self._info, self._status,
+        )
         if text != self.details.GetValue():
             selection = self.details.GetSelection()
             self.details.ChangeValue(text)
@@ -111,6 +192,7 @@ class DirectMessageInfoDialog(wx.Dialog):
 
     def deactivate(self) -> None:
         self._active = False
+        self._request_id += 1
         self.timer.Stop()
 
     def _close(self, _event: wx.Event) -> None:

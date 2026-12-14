@@ -10,6 +10,7 @@ from cliente_xmpp.models.chat import Message
 from cliente_xmpp.models.message_info import GroupMessageInfo, ParticipantReceipt
 from cliente_xmpp.ui.main_window import MainWindow
 from cliente_xmpp.ui.message_info_dialog import (
+    NO_TIMES_SAVED,
     REFRESH_INTERVAL_MS,
     SECTION_TITLES,
     DirectMessageInfoDialog,
@@ -239,7 +240,7 @@ class DirectMessageInfoNativeTests(unittest.TestCase):
                 self.assertEqual(items.get("Info..."), expected)
                 self.assertEqual("Eliminar mensaje" in items, own)
 
-    def test_individual_info_dispatch_never_calls_group_loader(self):
+    def test_individual_info_uses_direct_dialog_and_queries_its_own_chat(self):
         window = MainWindow.__new__(MainWindow)
         window.current_jid = "owner@example.test"
         window._display_name_for_jid = Mock(return_value="Fixture recipient")
@@ -258,6 +259,61 @@ class DirectMessageInfoNativeTests(unittest.TestCase):
             direct.return_value.deactivate.assert_called_once()
             direct.return_value.Destroy.assert_called_once()
             window.xmpp.load_group_message_info.assert_not_called()
+            window._load_message_info_async = Mock()
+            callback = Mock()
+            direct.call_args.args[3](message, callback)
+            window._load_message_info_async.assert_called_once_with(
+                window.current_jid, message, callback,
+            )
+
+    def test_direct_dialog_queries_without_overlap_and_stops_when_read(self):
+        message = Message("contact@example.test", "Yo", "Fixture", outgoing=True,
+                          message_id="local", delivery_state="pending")
+        calls = []
+        dialog = DirectMessageInfoDialog(
+            None, lambda: (message, ""), "Fixture recipient",
+            lambda current, callback: calls.append((current.message_id, callback)),
+        )
+
+        def info(**times):
+            return GroupMessageInfo(message.chat_jid, "id", participants=(
+                ParticipantReceipt(jid="1@example.test", **times),))
+
+        try:
+            self.assertFalse(calls)  # Nothing to ask about before it is sent.
+            message.message_id, message.delivery_state = "id", "sent"
+            dialog.refresh()
+            dialog.refresh()
+            self.assertEqual([c[0] for c in calls], ["id"])
+            self.assertIn("Consultando al puente", dialog.details.GetValue())
+            calls[0][1](None, "Error ficticio.", True)
+            self.assertIn("Error ficticio.", dialog.details.GetValue())
+            dialog.refresh()
+            self.assertEqual(len(calls), 1)  # The same state is not retried.
+            message.delivery_state = "delivered"
+            dialog.refresh()
+            self.assertEqual(len(calls), 2)
+            calls[0][1](info(read_at=1), "", True)  # Late answer from an old request.
+            self.assertNotIn("Estado: Leído", dialog.details.GetValue())
+            calls[1][1](GroupMessageInfo(message.chat_jid, "id"), "", True)
+            self.assertIn(NO_TIMES_SAVED, dialog.details.GetValue())
+            dialog.refresh()
+            calls[2][1](info(delivered_at=1_700_000_000), "", True)
+            self.assertNotIn(NO_TIMES_SAVED, dialog.details.GetValue())
+            self.assertIn(receipt_time(1_700_000_000), dialog.details.GetValue())
+            dialog.refresh()
+            calls[3][1](info(read_at=1_700_000_100), "", True)
+            value = dialog.details.GetValue()
+            self.assertIn(receipt_time(1_700_000_000), value)
+            self.assertIn(receipt_time(1_700_000_100), value)
+            dialog.refresh()
+            self.assertEqual(len(calls), 4)
+            dialog.deactivate()
+            calls[3][1](None, "Tardío", True)
+            self.assertEqual(dialog.details.GetValue(), value)
+        finally:
+            dialog.deactivate()
+            dialog.Destroy()
 
     def test_local_refresh_preserves_selection_and_escape_stops_updates(self):
         message = Message("contact@example.test", "Yo", "Fixture", outgoing=True,
@@ -271,7 +327,7 @@ class DirectMessageInfoNativeTests(unittest.TestCase):
         dialog = DirectMessageInfoDialog(None, load, "Fixture recipient")
         try:
             self.assertIn("Estado: Enviado", dialog.details.GetValue())
-            self.assertIn("Hora de lectura: No registrada", dialog.details.GetValue())
+            self.assertIn("Hora de lectura: Sin confirmación", dialog.details.GetValue())
             self.assertEqual(dialog.timer.GetInterval(), REFRESH_INTERVAL_MS)
             dialog.details.SetSelection(0, 10)
             message.delivery_state = "read"

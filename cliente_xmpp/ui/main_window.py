@@ -4481,6 +4481,9 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
             dialog = DirectMessageInfoDialog(
                 parent or self, lambda: self._local_direct_message_info(account, message),
                 self._display_name_for_jid(message.chat_jid),
+                lambda current, callback: self._load_message_info_async(
+                    account, current, callback,
+                ),
             )
         try:
             dialog.ShowModal()

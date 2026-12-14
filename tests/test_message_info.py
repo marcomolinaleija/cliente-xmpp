@@ -17,7 +17,7 @@ from cliente_xmpp.models.message_info import (
 )
 from cliente_xmpp.storage.message_store import MessageStore
 from cliente_xmpp.ui.main_window import MainWindow
-from cliente_xmpp.ui.message_info_dialog import direct_message_info_text
+from cliente_xmpp.ui.message_info_dialog import direct_message_info_text, receipt_time
 from cliente_xmpp.xmpp.client import BridgeXmppClient, XmppService
 from cliente_xmpp.xmpp.events import GroupMessageInfoLoaded
 from cliente_xmpp.xmpp.message_info import MESSAGE_INFO_NS, parse_message_info
@@ -101,12 +101,34 @@ class MessageInfoModelTests(unittest.TestCase):
                                   outgoing=True, delivery_state=state)
                 text = direct_message_info_text(message, "Fixture recipient")
                 self.assertIn(f"Estado: {label}", text)
-                self.assertIn("Hora de entrega: No registrada", text)
-                self.assertIn("Hora de lectura: No registrada", text)
+                delivered = "No disponible" if label in ("Entregado", "Leído") else (
+                    "Sin confirmación")
+                read = "No disponible" if label == "Leído" else "Sin confirmación"
+                self.assertIn(f"Hora de entrega: {delivered}", text)
+                self.assertIn(f"Hora de lectura: {read}", text)
                 self.assertNotIn(message.body, text)
                 self.assertNotIn("Consultando al puente", text)
         message.retracted = True
         self.assertIn("Estado: Eliminado", direct_message_info_text(message, "Fixture recipient"))
+
+    def test_direct_info_shows_whatsapp_times_without_inferring_the_missing_one(self):
+        message = Message("contact@example.test", "Yo", "Fixture", message_id="id",
+                          outgoing=True, delivery_state="sent")
+
+        def text(**times):
+            return direct_message_info_text(message, "Fixture recipient", GroupMessageInfo(
+                message.chat_jid, "id", participants=(
+                    ParticipantReceipt(jid="1@example.test", **times),)))
+
+        both = text(delivered_at=1_700_000_000, read_at=1_700_000_100)
+        self.assertIn("Estado: Leído", both)
+        self.assertIn(f"Hora de entrega: {receipt_time(1_700_000_000)}", both)
+        self.assertIn(f"Hora de lectura: {receipt_time(1_700_000_100)}", both)
+        delivered = text(delivered_at=1_700_000_000)
+        self.assertIn("Estado: Entregado", delivered)
+        self.assertIn("Hora de lectura: Sin confirmación", delivered)
+        read = text(read_at=1_700_000_100)
+        self.assertIn("Hora de entrega: No disponible", read)
 
     def test_all_states_do_not_infer_delivery_from_absence_or_read_time(self):
         self.assertEqual(ParticipantReceipt(lid="1@lid").state, "Sin entrega confirmada")

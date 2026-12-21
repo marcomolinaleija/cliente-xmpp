@@ -121,18 +121,19 @@ class ChatListPanel(wx.Panel):
         )
         self._visible_stale = False
 
-    def refresh_visible_if_stale(self) -> None:
+    def refresh_visible_if_stale(self, *, preserve_focused_order: bool = False) -> None:
         if not self._visible_stale:
             return
 
-        self.force_refresh_visible()
+        self.force_refresh_visible(preserve_focused_order=preserve_focused_order)
 
     def begin_update_batch(self) -> None:
         self._update_batch_depth = getattr(self, "_update_batch_depth", 0) + 1
 
-    def end_update_batch(self) -> None:
+    def end_update_batch(self, *, refresh: bool = True) -> None:
+        """Close the batch; without *refresh* the visible rows stay marked as stale."""
         self._update_batch_depth -= 1
-        if (self._update_batch_depth or not self._visible_stale
+        if (not refresh or self._update_batch_depth or not self._visible_stale
                 or not self.IsShown() or self._searching):
             return
         self.force_refresh_visible(preserve_focused_order=True)

@@ -91,7 +91,7 @@ class ReactionMergeTests(unittest.TestCase):
             _datetime_timestamp=MainWindow._datetime_timestamp,
             chat_list=SimpleNamespace(IsShown=lambda: False),
             conversation=SimpleNamespace(current_chat=None),
-            _persist_reaction_for_stored_message=Mock(),
+            _persist_reaction_for_stored_message=Mock(), _select_first_chat_if_needed=Mock(),
         )
         for name in ("_handle_reaction_update", "_record_reaction_activity", "_reaction_preview",
                      "_apply_reaction_update", "_flush_pending_reaction_updates"):
@@ -227,10 +227,12 @@ class ReactionSummaryOrderTests(unittest.TestCase):
             _display_name_for_jid=lambda _: "Ari", _update_chat_activity=Mock(),
             _refresh_chat_order=Mock(), _apply_synced_chat_displayed=Mock(),
             _persist_reaction_for_stored_message=Mock(), _persist_messages=Mock(),
+            _select_first_chat_if_needed=Mock(),
         )
         for name in ("_handle_reaction_update", "_record_reaction_activity", "_reaction_preview",
                      "_apply_reaction_update", "_remember_undated_reaction_floor",
                      "_undated_reaction_summary_to_supersede", "_update_chat_from_message",
+                     "_flush_pending_reaction_updates",
                      "_update_chat_summary", "_updated_chat_summary", "_persist_chat",
                      "_queue_storage_write"):
             setattr(window, name, MethodType(getattr(MainWindow, name), window))
@@ -279,6 +281,79 @@ class ReactionSummaryOrderTests(unittest.TestCase):
                     self.assertNotIn(self.JID, window.undated_reaction_summary_floor_by_chat)
                 else:
                     self.assertEqual(stored.last_message_at, reaction_at)
+
+    def _undated(self, target_id: str) -> ReactionUpdate:
+        return ReactionUpdate(chat_jid=self.JID, target_id=target_id, sender_id=f"by-{target_id}",
+                              reactions=("🙏",), sender_name="Ari", is_group=True)
+
+    def test_unresolved_reactions_are_not_replayed_by_unrelated_messages(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = MessageStore(Path(temp_dir) / "messages.sqlite3")
+            window = self._window(store, Chat(jid=self.JID, name="Fixture group", is_group=True))
+            window._processing_xmpp_batch = True
+            for index in range(20):
+                window._handle_reaction_update(self._undated(f"missing-{index}"))
+            # The visible list is refreshed by the batch, never per reaction.
+            window._refresh_chat_order.assert_not_called()
+            window._persist_reaction_for_stored_message.reset_mock()
+            summary = window.searchable_chats_by_jid[self.JID]
+            window.messages_by_chat[self.JID] = [
+                self._message("Otro", summary.last_message_at - timedelta(seconds=1))]
+            for _ in range(5):
+                window._flush_pending_reaction_updates(self.JID)
+            self.assertIs(window.searchable_chats_by_jid[self.JID], summary)
+            window._persist_reaction_for_stored_message.assert_not_called()
+            self.assertEqual(len(window.pending_reaction_updates_by_chat[self.JID]), 20)
+
+            # Only the reaction whose message arrived is resolved.
+            target = self._message("missing", summary.last_message_at - timedelta(days=1))
+            target.message_id = "missing-3"
+            window.messages_by_chat[self.JID].append(target)
+            window._flush_pending_reaction_updates(self.JID)
+            self.assertEqual(target.reactions, ("🙏",))
+            self.assertEqual(len(window.pending_reaction_updates_by_chat[self.JID]), 19)
+            window._persist_messages.assert_called_once_with([target])
+            # It is not the reaction shown in the summary, so that stays as is.
+            self.assertIs(window.searchable_chats_by_jid[self.JID], summary)
+
+    def test_late_target_quotes_the_undated_reaction_without_a_new_time(self) -> None:
+        for superseded in (False, True):
+            with self.subTest(superseded=superseded), tempfile.TemporaryDirectory() as temp_dir:
+                store = MessageStore(Path(temp_dir) / "messages.sqlite3")
+                window = self._window(store, Chat(
+                    jid=self.JID, name="Fixture group", is_group=True,
+                    last_message_preview="Anterior",
+                    last_message_at=datetime.now(UTC) - timedelta(minutes=10)))
+                window._handle_reaction_update(self._undated("late"))
+                arrived_at = window.searchable_chats_by_jid[self.JID].last_message_at
+                if superseded:
+                    window._update_chat_from_message(
+                        self._message("Posterior", arrived_at - timedelta(seconds=2)))
+                target = self._message("Original", arrived_at - timedelta(days=1))
+                target.message_id = "late"
+                window.messages_by_chat[self.JID] = [target]
+                window._flush_pending_reaction_updates(self.JID)
+                chat = window.searchable_chats_by_jid[self.JID]
+                self.assertEqual(target.reactions, ("🙏",))
+                self.assertEqual(chat.last_message_preview, "Posterior" if superseded
+                                 else "Ari reaccionó a «Original» con 🙏")
+                self.assertEqual(chat.last_message_at, arrived_at - timedelta(seconds=2)
+                                 if superseded else arrived_at)
+
+    def test_reaction_target_lookup_uses_an_index_for_both_identifiers(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = MessageStore(Path(temp_dir) / "messages.sqlite3")
+            message = self._message("Hola", datetime(2026, 1, 1, tzinfo=UTC))
+            message.displayed_marker_id = "room-id"
+            store.upsert_messages(self.ACCOUNT, [message])
+            for identifier in (message.message_id, "room-id"):
+                found = store.load_message_by_id(self.ACCOUNT, self.JID, identifier)
+                self.assertEqual(found.body, "Hola")
+            self.assertIsNone(store.load_message_by_id(self.ACCOUNT, self.JID, "missing"))
+            with store._connect() as conn:
+                indexes = {row["name"] for row in conn.execute("PRAGMA index_list(messages)")}
+            self.assertLessEqual(
+                {"idx_messages_message_id", "idx_messages_displayed_marker_id"}, indexes)
 
     def test_dated_reaction_still_outranks_an_older_message(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

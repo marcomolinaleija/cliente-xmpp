@@ -498,12 +498,17 @@ class MessageStore:
                 """
                 SELECT *
                 FROM messages
-                WHERE account_jid = ? AND chat_jid = ?
-                    AND (message_id = ? OR displayed_marker_id = ?)
+                WHERE rowid IN (
+                    SELECT rowid FROM messages
+                    WHERE account_jid = ? AND chat_jid = ? AND message_id = ?
+                    UNION ALL
+                    SELECT rowid FROM messages
+                    WHERE account_jid = ? AND chat_jid = ? AND displayed_marker_id = ?
+                )
                 ORDER BY rowid DESC
                 LIMIT 1
                 """,
-                (account_jid, chat_jid, message_id, message_id),
+                (account_jid, chat_jid, message_id) * 2,
             ).fetchone()
 
         return _message_from_row(row) if row is not None else None
@@ -2371,6 +2376,13 @@ class MessageStore:
             "ON messages (account_jid, call_id, call_sequence) "
             "WHERE call_id != '' AND call_sequence > 0"
         )
+        # Reactions look their target up by either identifier; without these a
+        # single lookup walks the whole history of the chat.
+        for column in ("message_id", "displayed_marker_id"):
+            conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_messages_{column} "
+                f"ON messages (account_jid, chat_jid, {column})"
+            )
         # WhatsApp app-state call logs arrive during the current connection,
         # but their envelope contains the historical event time. Older v27
         # rows persisted the arrival time, which pushed all recovered calls to

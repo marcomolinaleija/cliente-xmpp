@@ -27,6 +27,8 @@ class ReactionUpdate:
     sender_is_me: bool = False
     is_group: bool = False
     sent_at: datetime | None = None
+    # Local arrival of an undated update whose target was not loaded yet.
+    arrived_at: datetime | None = None
 
 
 def is_supported_reaction(value: str) -> bool:

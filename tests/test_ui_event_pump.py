@@ -170,6 +170,40 @@ class UiEventPumpTests(unittest.TestCase):
                 self.assertEqual(window._speak_incoming_message.call_count, 100 if notify else 0)
 
 
+class ChatListRepaintThrottleTests(unittest.TestCase):
+    def test_backlog_turns_share_one_repaint_and_the_last_state_is_shown(self):
+        panel = SimpleNamespace(begin_update_batch=Mock(), end_update_batch=Mock(),
+                                IsShown=lambda: True, is_searching=False,
+                                refresh_visible_if_stale=Mock())
+        window = SimpleNamespace(
+            _closing=False, _processing_xmpp_batch=False, chat_list=panel,
+            _xmpp_event_pump=SimpleNamespace(drain=Mock()), _flush_chat_list_refresh=Mock(),
+            _chat_list_repainted_at=float("-inf"), _chat_list_repaint_scheduled=False,
+        )
+        for name in ("_drain_xmpp_events", "_chat_list_repaint_wait_ms",
+                     "_schedule_chat_list_repaint", "_repaint_deferred_chat_list"):
+            setattr(window, name, MethodType(getattr(MainWindow, name), window))
+        now = [100.0]
+        with (patch("cliente_xmpp.ui.main_window.time.monotonic", lambda: now[0]),
+              patch("cliente_xmpp.ui.main_window.wx.CallLater") as later):
+            for _ in range(20):
+                window._drain_xmpp_events()
+                now[0] += 0.01
+            self.assertEqual(window._xmpp_event_pump.drain.call_count, 20)
+            # The first event is shown at once; the rest wait for one repaint.
+            window._flush_chat_list_refresh.assert_called_once_with()
+            self.assertEqual([c.kwargs["refresh"] for c in panel.end_update_batch.mock_calls],
+                             [True] + [False] * 19)
+            later.assert_called_once()
+            now[0] += 0.25
+            later.call_args.args[1]()
+            self.assertEqual(window._flush_chat_list_refresh.call_count, 2)
+            panel.refresh_visible_if_stale.assert_called_once_with(preserve_focused_order=True)
+            window._closing = True
+            window._repaint_deferred_chat_list()
+            self.assertEqual(window._flush_chat_list_refresh.call_count, 2)
+
+
 class UiEventPumpNativeTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Requires Windows accessibility events")
     def test_chat_batches_do_not_reannounce_the_unchanged_selected_contact(self):

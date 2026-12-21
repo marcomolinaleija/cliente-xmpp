@@ -251,6 +251,7 @@ BATCHED_XMPP_EVENTS = (
     WhatsAppUnreadSummary, RosterChanged,
 )
 SEARCH_DEBOUNCE_MS = 250
+CHAT_LIST_REPAINT_INTERVAL_MS = 250
 WHATSAPP_QR_TIMEOUT_SECONDS = 60
 UPDATE_CHECK_INITIAL_DELAY_MS = 2000
 MESSAGE_EDIT_WINDOW = timedelta(minutes=15)
@@ -416,6 +417,8 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
         self._closing = False
         self._processing_xmpp_batch = False
         self._chat_list_refresh_pending = False
+        self._chat_list_repainted_at = float("-inf")
+        self._chat_list_repaint_scheduled = False
         self._xmpp_event_pump = UiEventPump(
             self._handle_xmpp_event,
             lambda: wx.PostEvent(self, WxXmppEvent()),
@@ -7881,13 +7884,44 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
         try:
             self._xmpp_event_pump.drain()
         finally:
+            # A backlog (e.g. the history sent after linking) spans many short
+            # turns. Repainting the native list on each of them saturates the
+            # UI and the GPU, so turns within the interval share one repaint.
+            wait_ms = self._chat_list_repaint_wait_ms()
             try:
-                self._flush_chat_list_refresh()
+                if not wait_ms:
+                    self._flush_chat_list_refresh()
             finally:
                 try:
-                    self.chat_list.end_update_batch()
+                    self.chat_list.end_update_batch(refresh=not wait_ms)
                 finally:
                     self._processing_xmpp_batch = previous_batch
+                    if wait_ms:
+                        self._schedule_chat_list_repaint(wait_ms)
+                    else:
+                        self._chat_list_repainted_at = time.monotonic()
+
+    def _chat_list_repaint_wait_ms(self) -> int:
+        """Return how long the list must still wait, or 0 if it can repaint now."""
+        elapsed_ms = (time.monotonic() - self._chat_list_repainted_at) * 1000
+        if elapsed_ms >= CHAT_LIST_REPAINT_INTERVAL_MS:
+            return 0
+        return math.ceil(CHAT_LIST_REPAINT_INTERVAL_MS - elapsed_ms)
+
+    def _schedule_chat_list_repaint(self, wait_ms: int) -> None:
+        if self._chat_list_repaint_scheduled:
+            return
+        self._chat_list_repaint_scheduled = True
+        wx.CallLater(wait_ms, self._repaint_deferred_chat_list)
+
+    def _repaint_deferred_chat_list(self) -> None:
+        self._chat_list_repaint_scheduled = False
+        if self._closing:
+            return
+        self._chat_list_repainted_at = time.monotonic()
+        self._flush_chat_list_refresh()
+        if self.chat_list.IsShown() and not self.chat_list.is_searching:
+            self.chat_list.refresh_visible_if_stale(preserve_focused_order=True)
 
     def _request_chat_list_refresh(self) -> None:
         self._chat_list_refresh_pending = True
@@ -9417,6 +9451,8 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
     def _handle_reaction_update(self, update: ReactionUpdate) -> None:
         target = self._apply_reaction_update(update)
         if target is None:
+            if update.sent_at is None:
+                update = replace(update, arrived_at=datetime.now().astimezone())
             pending = self.pending_reaction_updates_by_chat.setdefault(update.chat_jid, [])
             pending[:] = [
                 existing
@@ -9431,22 +9467,36 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
             return
 
         self._persist_messages([target])
-        self._record_reaction_activity(update, target)
+        if MainWindow._reaction_owns_chat_summary(self, update):
+            self._record_reaction_activity(update, target)
         current_chat = self.conversation.current_chat
         if current_chat is not None and current_chat.jid == update.chat_jid:
             self.conversation.refresh_message(target)
+
+    def _reaction_owns_chat_summary(self, update: ReactionUpdate) -> bool:
+        """Whether resolving *update* late may still rewrite the chat summary.
+
+        An undated reaction already used its arrival time. Once another message
+        or reaction took the summary, finding its target is not new activity.
+        """
+        if update.arrived_at is None:
+            return True
+        chat = self._visible_chat_by_jid(update.chat_jid) or self.searchable_chats_by_jid.get(
+            update.chat_jid
+        )
+        return chat is not None and chat.last_message_at == update.arrived_at
 
     def _record_reaction_activity(
         self,
         update: ReactionUpdate,
         target: Message | None,
     ) -> None:
-        sent_at = update.sent_at
-        if sent_at is None:
+        sent_at = update.sent_at or update.arrived_at
+        if update.sent_at is None:
             # The bridge sends live reactions without a timestamp, while messages
             # carry WhatsApp's clock. Arrival time is usually a little later
             # than the next messages' timestamps, so remember what preceded it.
-            sent_at = datetime.now().astimezone()
+            sent_at = sent_at or datetime.now().astimezone()
             self._remember_undated_reaction_floor(update.chat_jid)
         self._update_chat_activity(update.chat_jid, self._datetime_timestamp(sent_at))
         self._update_chat_summary(
@@ -9456,10 +9506,7 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
             force_preview=True,
             is_group=update.is_group,
         )
-        self._refresh_chat_order(preserve_focused_order=False)
-        if self.chat_list.IsShown() and not self.chat_list.is_searching:
-            selected_chat = self.chat_list.selected_chat()
-            self.chat_list.force_refresh_visible(selected_chat.jid if selected_chat else "")
+        MainWindow._request_chat_list_refresh(self)
 
     def _apply_reaction_update(self, update: ReactionUpdate) -> Message | None:
         target = next(
@@ -9513,8 +9560,23 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
         if not pending:
             return
 
-        self.pending_reaction_updates_by_chat.pop(chat_jid, None)
-        for update in pending:
+        # Reactions to messages that are still not loaded were already recorded
+        # and persisted on arrival. Replaying them for every incoming message
+        # freezes the UI after linking, when hundreds can be waiting.
+        wanted = {update.target_id for update in pending}
+        loaded = {
+            message_id
+            for message in self.messages_by_chat.get(chat_jid, [])
+            for message_id in (message.message_id, message.displayed_marker_id)
+            if message_id in wanted
+        }
+        if not loaded:
+            return
+        resolved = [update for update in pending if update.target_id in loaded]
+        pending[:] = [update for update in pending if update.target_id not in loaded]
+        if not pending:
+            self.pending_reaction_updates_by_chat.pop(chat_jid, None)
+        for update in resolved:
             self._handle_reaction_update(update)
 
     def _remember_undated_reaction_floor(self, chat_jid: str) -> None:
@@ -10534,10 +10596,12 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
 
     def _latest_message_timestamp(self, chat_jid: str) -> float | None:
         latest = getattr(self, "latest_message_timestamps_by_chat", {}).get(chat_jid)
-        messages = [
-            item for item in getattr(self, "messages_by_chat", {}).get(chat_jid, [])
-            if not item.upload_id
-        ]
+        messages = getattr(self, "messages_by_chat", {}).get(chat_jid, [])
+        if isinstance(messages, _MergedMessages) and messages.appendable:
+            # Chronological and without uploads: sorting the chat list must not
+            # walk every loaded message of every chat.
+            messages = messages[-1:]
+        messages = [item for item in messages if not item.upload_id]
         if not messages:
             return latest
 

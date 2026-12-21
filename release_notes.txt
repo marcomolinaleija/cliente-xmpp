@@ -1,6 +1,12 @@
 WhatsApp CAN 1.4.25
 
-Esta actualización prepara CAN para el traslado de su repositorio a la organización CAN Apps. Conviene instalarla antes del traslado para seguir recibiendo actualizaciones sin hacer nada.
+Esta actualización evita que CAN se congele al volver a vincular WhatsApp y conserva los nombres de los contactos. Además, prepara CAN para el traslado de su repositorio a la organización CAN Apps: conviene instalarla antes del traslado para seguir recibiendo actualizaciones sin hacer nada.
+
+Rendimiento y contactos
+- Al volver a vincular, las reacciones antiguas de los grupos ya no traban la ventana ni disparan el uso de recursos. Cada reacción se aplica cuando llega su mensaje, sin repetir el trabajo con cada mensaje nuevo.
+- La lista de chats se actualiza de forma agrupada cuando llegan muchos mensajes seguidos y conserva el foco y la selección.
+- Los contactos conservan el nombre conocido cuando, tras vincular, el puente los envía sólo con su número. Los cambios de nombre hechos en el teléfono se siguen aplicando.
+- La primera apertura puede tardar un poco más mientras se prepara la base de datos local.
 
 Actualizaciones
 - CAN busca las nuevas versiones en el repositorio de CAN Apps y, mientras el traslado no se haya hecho, en el actual. No hay que reinstalar ni cambiar ninguna opción.
@@ -8,9 +14,13 @@ Actualizaciones
 
 Mensajes
 - En la lista de chats, el resumen de una reacción se reemplaza en cuanto llega un mensaje posterior, en lugar de quedarse fijo.
+- Los stickers con sonido se anuncian como tales y su audio se reproduce con Enter o Espacio; nunca suena solo.
+- La información de un mensaje muestra las horas de entrega y lectura en los chats individuales.
+- Los chats individuales leídos en el teléfono mientras CAN estaba cerrado se marcan como leídos al volver a abrirlo.
 
 Puente
 - No requiere un puente nuevo: el puente v42 sigue siendo el recomendado.
+- Los stickers con sonido, las horas de entrega y lectura y las lecturas hechas con CAN cerrado necesitan un puente posterior a v42, que todavía no está en el canal estable. Con v42 el resto funciona igual.
 
 WhatsApp CAN 1.4.24
 

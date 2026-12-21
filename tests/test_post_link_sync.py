@@ -480,6 +480,46 @@ class UiChatStateTests(unittest.TestCase):
         window.chat_list.set_chats.assert_not_called()
         self.assertEqual(window.roster_jids, {CONTACT})
 
+    def test_nameless_roster_after_relink_keeps_known_contact_names(self):
+        from cliente_xmpp.storage.message_store import MessageStore
+        from cliente_xmpp.ui.main_window import MainWindow
+
+        nameless = Chat(jid=CONTACT, name="5550001")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = MessageStore(Path(temp_dir) / "messages.sqlite3")
+            store.upsert_chat(ACCOUNT, Chat(jid=CONTACT, name="Fixture Contact",
+                                            last_message_at=datetime.now(UTC)))
+            window = MainWindow.__new__(MainWindow)
+            window.__dict__.update(
+                current_jid=ACCOUNT, message_store=store, chat_names_by_jid={},
+                latest_message_timestamps_by_chat={}, messages_by_chat={}, _debug_perf=Mock(),
+                searchable_chats_by_jid={}, loaded_chat_summaries=0,
+                loading_initial_chat_activity=False, _refresh_chat_order=Mock(),
+                _select_first_chat_if_needed=Mock(), _persist_chats=Mock(),
+                _chat_is_cleared_without_new_activity=lambda _chat: False,
+            )
+            visible = {}
+            window.chat_list = SimpleNamespace(
+                has_chat=visible.__contains__, chat_by_jid=visible.get,
+                chats=lambda: list(visible.values()),
+                upsert_chat=lambda chat: visible.__setitem__(chat.jid, chat))
+            # The roster arrives before the local chats are loaded.
+            window._update_chat_names([nameless])
+            cached = window._load_cached_chats()
+            self.assertEqual([chat.name for chat in cached], ["Fixture Contact"])
+            visible[CONTACT] = cached[0]
+            # A later roster change does not degrade the visible chat either.
+            window._update_chat_names([nameless])
+            window._upsert_discovered_chats([nameless], update_status=False)
+            self.assertEqual(visible[CONTACT].name, "Fixture Contact")
+            self.assertEqual(window._display_name_for_jid(CONTACT), "Fixture Contact")
+            # A real name from the phone still replaces the previous one.
+            renamed = Chat(jid=CONTACT, name="Fixture Renamed")
+            window._update_chat_names([renamed])
+            window._upsert_discovered_chats([renamed], update_status=False)
+            self.assertEqual(visible[CONTACT].name, "Fixture Renamed")
+            self.assertEqual(window._display_name_for_jid(CONTACT), "Fixture Renamed")
+
     def test_discoveries_before_verification_are_applied_later(self):
         from cliente_xmpp.ui.main_window import MainWindow
 

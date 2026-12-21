@@ -10187,12 +10187,15 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
             if chat.custom_name:
                 chat.name = chat.custom_name
                 self.chat_names_by_jid[chat.jid] = chat.custom_name
-            elif chat.jid in self.chat_names_by_jid:
-                chat.name = self._display_name_for_jid(chat.jid)
             else:
-                chat.name = normalize_chat_name(chat.jid, chat.name)
-            if not self._is_fallback_chat_name(chat.name, chat.jid):
-                self.chat_names_by_jid.setdefault(chat.jid, chat.name)
+                known_name = self.chat_names_by_jid.get(chat.jid, "")
+                chat.name = (
+                    normalize_chat_name(chat.jid, chat.name)
+                    if self._is_fallback_chat_name(known_name, chat.jid)
+                    else known_name
+                )
+                if not self._is_fallback_chat_name(chat.name, chat.jid):
+                    self.chat_names_by_jid[chat.jid] = chat.name
         self._debug_perf(
             "_load_cached_chats.normalize",
             normalize_started_at,
@@ -10253,16 +10256,14 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
 
     @staticmethod
     def _preferred_chat_name(existing: Chat, incoming: Chat) -> str:
-        """Keep a known group title when discovery has no title to contribute."""
+        """Keep a known name when the roster or discovery only has the number or JID."""
         if existing.custom_name:
             return existing.custom_name
 
         incoming_name = incoming.name.strip()
         existing_name = existing.name.strip()
-        is_group = existing.is_group or incoming.is_group
         if (
-            is_group
-            and MainWindow._is_fallback_chat_name(incoming_name, incoming.jid)
+            MainWindow._is_fallback_chat_name(incoming_name, incoming.jid)
             and not MainWindow._is_fallback_chat_name(existing_name, existing.jid)
         ):
             return existing_name
@@ -11591,10 +11592,7 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
             else:
                 merged_chat = chat
 
-            if not (
-                merged_chat.is_group
-                and self._is_fallback_chat_name(merged_chat.name, merged_chat.jid)
-            ):
+            if not self._is_fallback_chat_name(merged_chat.name, merged_chat.jid):
                 self.chat_names_by_jid[merged_chat.jid] = merged_chat.name
             self._upsert_searchable_chat(merged_chat)
             if already_visible or self._chats_with_activity([merged_chat]):
@@ -11648,7 +11646,9 @@ class MainWindow(ScheduledMessagesMixin, AtajosIntegrationMixin, VoiceIntegratio
     def _update_chat_names(self, chats: list[Chat]) -> None:
         for chat in chats:
             name = normalize_chat_name(chat.jid, chat.name)
-            if chat.is_group and self._is_fallback_chat_name(name, chat.jid):
+            # After linking again the bridge can list contacts without a name:
+            # that must not replace the one already known (or stored locally).
+            if self._is_fallback_chat_name(name, chat.jid):
                 continue
             self.chat_names_by_jid[chat.jid] = name
 

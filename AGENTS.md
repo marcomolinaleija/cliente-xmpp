@@ -1,6 +1,6 @@
 # cliente-xmpp — Guía de trabajo
 
-Cliente Windows Python/wxPython para XMPP y el puente de WhatsApp. Estas reglas activas sustituyen la cronología operativa que antes ocupaba este archivo.
+Cliente Windows Python/wxPython para XMPP y el puente de WhatsApp.
 
 ## Responsabilidades
 
@@ -51,6 +51,7 @@ Cliente Windows Python/wxPython para XMPP y el puente de WhatsApp. Estas reglas 
 ## Consulta por tema y entrega
 
 - Para un cambio en notificaciones, medios, deduplicación, sincronización o grupos, consulta sólo la sección correspondiente de [la referencia operativa preservada](docs/agent-context-2026-09-04.md), luego comprueba el código y los tests actuales.
-- Para WSL2 consulta `docs/PUENTE_WHATSAPP_WSL2.md`; para lectura `docs/PUENTE_WHATSAPP_SINCRONIZACION_LEIDOS.md`; para llamadas `docs/PUENTE_WHATSAPP_LLAMADAS_V27.md`; para transcripción `docs/PUENTE_WHATSAPP_TRANSCRIPCION_DEEPGRAM.md`.
+- Para WSL2 consulta `docs/PUENTE_WHATSAPP_WSL2.md`; para lectura `docs/PUENTE_WHATSAPP_SINCRONIZACION_LEIDOS.md`; para llamadas de voz `docs/ACTUALIZACION_LLAMADAS.md` y `docs/PUENTE_WHATSAPP_VOZ_EXPERIMENTAL_V35.md`; para el registro de llamadas `docs/PUENTE_WHATSAPP_LLAMADAS_V27.md` y `docs/PUENTE_WHATSAPP_LLAMADAS_ENTRANTES_V33.md`; para transcripción `docs/PUENTE_WHATSAPP_TRANSCRIPCION_DEEPGRAM.md`.
 - Las versiones, digests, servidores, rutas y validaciones de esa referencia son históricos, NO estado de producción confirmado ni órdenes ejecutables. Verifica el estado real antes de una operación autorizada; no reapliques parches ni despliegues por leer el histórico.
 - `build_release.ps1` construye artefactos; `publish_release.bat` publica. Lee el script vigente antes de una acción expresamente autorizada y conserva sus barreras de árbol limpio, checksums y releases existentes. Build, commit, push, tag y publicación son autorizaciones separadas.
+- Subir una etiqueta `vX.Y.Z` publica la release: dispara `.github/workflows/release-windows.yml`, que compila y la marca como `latest`. Súbela sólo con autorización expresa de publicar. `publish_release.bat` sube esa misma etiqueta y también dispara el workflow; acuerda con el usuario cuál de las dos vías usar. Consulta `docs/RELEASES_GITHUB_ACTIONS.md`.
